@@ -3932,6 +3932,15 @@ class App:
         作品列表接口打到限流，还会两边同时补下载、互相覆盖 下载记录.json。
         后到的一个直接跳过，等下一轮（或下一只手动的）再核。
         """
+        # 账号级监控内容=只监控直播时，自动触发的核账（每轮/刷新/启动全量）
+        # 一律跳过；手动菜单核账仍然照做（用户明确要求看缺什么）。
+        if (self.account_scope(acc) == "live"
+                and str(trigger) in ("每轮检查", "手动刷新", "启动全量核账")):
+            log.debug("【%s】只监控直播，跳过核账（%s）",
+                      acc.get("nickname") or acc.get("target"), trigger)
+            return {"skipped": "只监控直播", "posts": 0, "missing": 0,
+                    "items": 0, "files": 0, "already": 0, "full": False}
+
         with self._audit_gate:
             if self._audit_busy:
                 log.debug("【%s】已有核账在跑，这次跳过（%s）",
@@ -5334,8 +5343,13 @@ class App:
             with self.check_lock:
                 # 手动刷新不弹历史下载询问：只查直播 + 新作品，历史作品走「下载历史视频」
                 res = self.check_account(dy, acc, ask_history=False) or {}
-            # 手动刷新 = 和「开始监控」一样：先把主页所有作品和下载记录核一遍
-            deep = self.audit_account(acc, trigger="手动刷新", quiet=True) or {}
+            # 手动刷新 = 和「开始监控」一样：先把主页所有作品和下载记录核一遍；
+            # 但账号设成「只监控直播」时不做（否则会顺手把作品下下来）
+            if self.account_scope(acc) == "live":
+                deep = {}
+                log.info("【%s】只监控直播：本次刷新只查开播状态，不核账、不下载作品", nick)
+            else:
+                deep = self.audit_account(acc, trigger="手动刷新", quiet=True) or {}
             acc["last_check"] = time.strftime("%H:%M:%S")
             acc["state"] = "监控中"
             self.q.put(("refresh_done", {"acc": acc, "nickname": nick,

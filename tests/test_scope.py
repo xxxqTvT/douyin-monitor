@@ -99,6 +99,40 @@ def main():
     app.set_account_scope(None, [acc])
     check("选「跟全局」会清掉账号级 scope", "scope" not in acc, acc.get("scope"))
 
+    # ③c 只监控直播的账号：刷新/核账都不能下载作品（用户反馈的 bug）
+    audit_calls = []
+    real_audit = app.audit_account
+
+    def fake_audit(a, trigger="每轮检查", dry_run=False, quiet=False):
+        audit_calls.append(str(trigger))
+        return {"posts": 0, "missing": 0, "items": 0, "files": 0,
+                "already": 0, "full": False}
+
+    app.audit_account = fake_audit
+    acc_live = dict(acc, scope="live", nickname="只直播")
+    calls[:] = []
+    app.check_account(dy, acc_live, do_live=True, ask_history=False)
+    check("只监控直播的账号检查时不查作品", "posts" not in calls, calls)
+
+    # 核账入口本身要拦（每轮检查 / 手动刷新 / 启动全量）
+    skipped = real_audit(acc_live, trigger="每轮检查", quiet=True)
+    check("只监控直播时每轮核账被跳过", skipped.get("skipped") == "只监控直播", skipped)
+    skipped2 = real_audit(acc_live, trigger="手动刷新", quiet=True)
+    check("只监控直播时刷新核账被跳过", skipped2.get("skipped") == "只监控直播", skipped2)
+    app.audit_account = real_audit
+
+    # 刷新 worker：只监控直播时不调用核账
+    audit_calls[:] = []
+    app.audit_account = fake_audit
+    app.state.setdefault("accounts", {})[acc_live["sec_user_id"]] = {
+        "seen": {}, "first_run_done": True, "live_active": False}
+    try:
+        app._refresh_worker(acc_live)
+    except Exception as exc:  # noqa: BLE001
+        check("刷新 worker 不因只监控直播而报错", False, repr(exc))
+    check("只监控直播时刷新不做核账", not audit_calls, audit_calls)
+    app.audit_account = real_audit
+
     # ④ 只监控作品时，独立直播轮询直接跳过
     calls[:] = []
     app.run_cfg = {"live": True, "scope": "posts"}
