@@ -82,6 +82,22 @@ def main():
         check("倒计时含「下次作品检查」", "下次作品检查" in txt, txt)
         check("倒计时含「下次直播检查」", "下次直播检查" in txt, txt)
         check("倒计时是 mm:ss 格式", "01:0" in txt and "00:3" in txt, txt)
+        # 全量核账倒计时也在这行：间隔 60 分、上次 30 分钟前 → 剩约 30 分
+        app.cfg["full_audit_enabled"] = True
+        app.cfg["full_audit_interval"] = 60
+        if app.accounts:
+            app.state.setdefault("accounts", {})[app.accounts[0].get("sec_user_id") or ""] = {
+                "full_audit_ts": int(time.time()) - 1800}
+        txt3 = app.countdown_text()
+        check("倒计时含「全量」", "全量" in txt3, txt3)
+        app.cfg["full_audit_interval"] = 0
+        check("间隔 0 时倒计时写「每轮」", "每轮" in app.countdown_text(),
+              app.countdown_text())
+        app.cfg["full_audit_interval"] = 1440
+        app.cfg["full_audit_enabled"] = False
+        check("关闭自动全量后倒计时不含「全量」", "全量" not in app.countdown_text(),
+              app.countdown_text())
+        app.cfg["full_audit_enabled"] = True
         app.run_cfg = {"live": True, "live_separate": False}
         app.next_check_ts = 0
         app.next_live_ts = 0

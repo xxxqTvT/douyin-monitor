@@ -376,6 +376,42 @@ def main():
     check("下载记录里已有的作品不再当新作品", fresh9 == [], fresh9)
 
 
+    # ---------------- ⑩ 全量间隔填 0 = 每轮都全量；下次全量倒计时 ----------------
+    sec10 = "SEC_ZERO"
+    st10 = app.state.setdefault("accounts", {}).setdefault(sec10, {})
+    st10.update({"seen": {}, "first_run_done": True,
+                 "full_audit_ts": int(time.time()) - 60,   # 1 分钟前刚全量过
+                 "audit_top_ts": int(time.time()) - 300})
+    app.cfg["full_audit_enabled"] = True
+    app.cfg["full_audit_interval"] = 0                     # 0 = 每轮全量
+    seen10 = {}
+
+    def fake_find_zero(cfg, dy, limit=200, max_pages=400, stats=None, since_ts=0):
+        seen10["since"] = since_ts
+        cfg["_audit_newest_ts"] = int(time.time())
+        return [], 3, 0
+
+    core.find_missing_all = fake_find_zero
+    acc10 = {"target": "z", "nickname": "z", "enabled": True,
+             "sec_user_id": sec10, "platform": "douyin"}
+    out10 = app.audit_account(acc10, trigger="每轮检查", quiet=True)
+    check("全量间隔填 0 时每轮都做全量", seen10.get("since") == 0, seen10)
+    check("全量间隔填 0 时 out.full 为真", out10.get("full") is True, out10)
+    check("间隔 0 时倒计时标记为每轮", app.next_full_audit_ts() == -1,
+          app.next_full_audit_ts())
+
+    app.cfg["full_audit_interval"] = 60
+    app.state["accounts"][sec10]["full_audit_ts"] = int(time.time()) - 120
+    nxt10 = app.next_full_audit_ts()
+    # 其它账号从没全量过 → 到期时间是「现在」；这里只要求给出一个 1 小时内的有效时间
+    check("间隔 60 分时给出下次全量时间",
+          0 < nxt10 <= time.time() + 3605, nxt10)
+    check("倒计时文字含「全量」", "全量" in app.countdown_text(), app.countdown_text())
+    app.cfg["full_audit_enabled"] = False
+    check("关闭自动全量后不给全量倒计时", app.next_full_audit_ts() == 0,
+          app.next_full_audit_ts())
+    app.cfg["full_audit_enabled"] = True
+
     core.douk_download = old_douk
     core.recent_downloads = old_recent
     core._finish_download = old_finish

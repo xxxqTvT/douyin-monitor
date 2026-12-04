@@ -51,7 +51,7 @@ DEFAULT_CONFIG = {
     "data_dir": "",          # 数据目录（空 = 程序目录\data，不可写时用 %LOCALAPPDATA%）
     "poll_interval": 300,       # 账号视频（作品）检测间隔（秒）
     "live_poll_interval": 300,  # 直播检测间隔（秒）；独立调度，可单独调快/调慢
-    "full_audit_interval": 1440,  # 全量核账间隔（分钟）；0=只在手动核账时全量
+    "full_audit_interval": 1440,  # 全量核账间隔（分钟）；0=每轮都全量
     "full_audit_enabled": True,  # 是否启用自动全量核账（关掉后自动轮次只做增量，更快）
     "row_height": 30,           # 账号列表行高（像素，96 DPI 基准；按 DPI 缩放）
     "auto_start_full": False,   # 启动后自动监控时是否先做一次全量核账
@@ -902,7 +902,7 @@ class App:
         self.full_audit_spin.pack(side="left", padx=(4, 2))
         self.full_audit_spin.bind("<FocusOut>", self.on_full_audit_commit)
         self.full_audit_spin.bind("<Return>", self.on_full_audit_commit)
-        ttk.Label(row1, text="分，0=不全量", style="Body.TLabel").pack(side="left")
+        ttk.Label(row1, text="分，0=每轮全量", style="Body.TLabel").pack(side="left")
 
         row3 = ttk.Frame(bottom, style="Card.TFrame")
         row3.pack(fill="x", pady=(6, 0))
@@ -2605,8 +2605,37 @@ class App:
             return "%d:%02d:%02d" % (h, m, sec)
         return "%02d:%02d" % (m, sec)
 
+    def next_full_audit_ts(self):
+        """下次全量核账的时间戳。
+
+        返回 -1 表示「每轮都全量」，0 表示未启用/没有可核账号，
+        其余为正的时间戳（取所有启用账号里最早到期的一个）。
+        """
+        if not bool(self.cfg.get("full_audit_enabled", True)):
+            return 0
+        try:
+            mins = int(self.cfg.get("full_audit_interval", 1440))
+        except Exception:  # noqa: BLE001
+            mins = 1440
+        if mins <= 0:
+            return -1
+        gap = mins * 60
+        now = time.time()
+        best = None
+        states = self.state.get("accounts", {}) or {}
+        for acc in self.accounts:
+            if not acc.get("enabled", True):
+                continue
+            if self.account_scope(acc) == "live":
+                continue
+            st = states.get(acc.get("sec_user_id") or "") or {}
+            last = int(st.get("full_audit_ts") or 0)
+            due = (last + gap) if last else now
+            best = due if best is None else min(best, due)
+        return best or 0
+
     def countdown_text(self):
-        """左下角倒计时文字：作品检查 + 直播检查（独立轮询开启时）。"""
+        """左下角倒计时文字：作品检查 + 直播检查（独立轮询开启时）+ 全量核账。"""
         run = getattr(self, "run_cfg", {}) or {}
         parts = []
         if self.next_check_ts:
@@ -2619,6 +2648,11 @@ class App:
                              % self._countdown_text(self.next_live_ts - time.time()))
             elif not run.get("live_separate"):
                 parts.append("直播随作品轮检查")
+        full_ts = self.next_full_audit_ts()
+        if full_ts == -1:
+            parts.append("全量核账 每轮")
+        elif full_ts:
+            parts.append("下次全量核账 %s" % self._countdown_text(full_ts - time.time()))
         return "　·　".join(parts)
 
     def watch_monitor(self):
@@ -3693,7 +3727,7 @@ class App:
 
     def on_full_audit_commit(self, event=None):
         val = self._clamp_int(self.full_audit_var, self.full_audit_spin,
-                              int(self.cfg.get("full_audit_interval", 1440) or 1440), 0, 10080)
+                              int(self.cfg.get("full_audit_interval", 1440)), 0, 10080)
         self.full_audit_var.set(val)
         self.cfg["full_audit_interval"] = val
         self.save_config()
@@ -4017,18 +4051,27 @@ class App:
                 _full_min = int(self.cfg.get("full_audit_interval", 1440))
             except Exception:
                 _full_min = 1440
-            _full_gap = _full_min * 60
+            _full_gap = max(0, _full_min) * 60
             # 只有用户开启「自动全量核账」时，定时到点才触发全量；
             # 手动/菜单/刷新/启动全量（full_audit）不受此开关影响。
             auto_full_on = bool(self.cfg.get("full_audit_enabled", True))
-            due_full = bool(auto_full_on and _full_gap > 0
-                            and ((not last_full) or (now_ts - last_full >= _full_gap)))
+            if auto_full_on and _full_min <= 0:
+                # 间隔填 0 = 每轮都做全量（不再有「一天最多一次」这类上限）
+                due_full = True
+                every_round = True
+            else:
+                due_full = bool(auto_full_on and _full_gap > 0
+                                and ((not last_full) or (now_ts - last_full >= _full_gap)))
+                every_round = False
             force_full = bool(full_audit or due_full)
             if force_full and not full_audit:
                 # 到点就做真全量：不能用「主页作品数没变」当理由跳过，
                 # 否则用户设的「全量间隔」到期后永远是假全量，隐藏后放出的作品会漏。
-                log.info("【%s】距上次全量已到设定间隔（%d 分钟），本轮做全量核对（防止隐藏后放出的作品漏掉）",
-                         nick, _full_min)
+                if every_round:
+                    log.info("【%s】全量间隔设为每轮，本轮做全量核对", nick)
+                else:
+                    log.info("【%s】距上次全量已到设定间隔（%d 分钟），本轮做全量核对（防止隐藏后放出的作品漏掉）",
+                             nick, _full_min)
             since = 0 if force_full else int(acct_state.get("audit_top_ts") or 0)
 
             def _mark_audit_top():
