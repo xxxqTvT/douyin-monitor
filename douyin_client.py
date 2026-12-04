@@ -2608,8 +2608,11 @@ class App:
     def next_full_audit_ts(self):
         """下次全量核账的时间戳。
 
-        返回 -1 表示「每轮都全量」，0 表示未启用/没有可核账号，
-        其余为正的时间戳（取所有启用账号里最早到期的一个）。
+        返回 -1 = 每轮都全量，0 = 未启用/没有可核账号，
+        -2 = 已到期但还没做（等待执行），其余为正的时间戳。
+
+        只用「做过一次全量」的账号排期：像始终取不到公开作品的账号永远不写
+        full_audit_ts，拿它算会让倒计时一直停在 00:00。
         """
         if not bool(self.cfg.get("full_audit_enabled", True)):
             return 0
@@ -2622,17 +2625,25 @@ class App:
         gap = mins * 60
         now = time.time()
         best = None
+        pending = False
         states = self.state.get("accounts", {}) or {}
         for acc in self.accounts:
             if not acc.get("enabled", True):
                 continue
             if self.account_scope(acc) == "live":
                 continue
-            st = states.get(acc.get("sec_user_id") or "") or {}
+            sec = acc.get("sec_user_id") or ""
+            st = states.get(sec) or {}
             last = int(st.get("full_audit_ts") or 0)
-            due = (last + gap) if last else now
+            if not last:
+                # 从没全量过：本轮每轮检查都会去核，算「等待执行」而不是「现在到期」
+                pending = True
+                continue
+            due = last + gap
             best = due if best is None else min(best, due)
-        return best or 0
+        if best is None:
+            return -2 if pending else 0
+        return best
 
     def countdown_text(self):
         """左下角倒计时文字：作品检查 + 直播检查（独立轮询开启时）+ 全量核账。"""
@@ -2651,8 +2662,14 @@ class App:
         full_ts = self.next_full_audit_ts()
         if full_ts == -1:
             parts.append("全量核账 每轮")
+        elif full_ts == -2:
+            parts.append("全量核账 等待执行")
         elif full_ts:
-            parts.append("下次全量核账 %s" % self._countdown_text(full_ts - time.time()))
+            left = full_ts - time.time()
+            if left <= 0:
+                parts.append("全量核账 执行中")
+            else:
+                parts.append("下次全量核账 %s" % self._countdown_text(left))
         return "　·　".join(parts)
 
     def watch_monitor(self):
@@ -4120,11 +4137,13 @@ class App:
                 return out
             if not missing:
                 _mark_audit_top()
-                if not quiet:
+                # 全量那一轮即使 quiet 也要留一行：用户要在日志区看到「什么时候全量过」
+                if not quiet or (force_full and not incremental):
                     if incremental:
                         log.info("【%s】未检测到发布新作品", nick)
                     else:
-                        log.info("【%s】公开作品 %d 个，没有缺失%s", nick, total_posts, extra)
+                        log.info("【%s】全量核账：公开作品 %d 个，没有缺失%s",
+                                 nick, total_posts, extra)
                 return out
             over = "" if missing_total <= len(missing) else "，本轮先补 %d 个" % len(missing)
             tail = ("只报告，不下载" if dry_run
@@ -5137,6 +5156,10 @@ class App:
         live_n = sum(1 for a in self.accounts if a.get("live"))
         if live_n:
             parts.append("直播中 %d 个" % live_n)
+        deep_full_n = int(stats.get("deep_full") or 0)
+        if deep_full_n:
+            log.info("本轮全量核账：%d 个账号全量、%d 个账号增量",
+                     deep_full_n, max(0, int(stats.get("deep") or 0) - deep_full_n))
         deep_n = int(stats.get("deep") or 0)
         if deep_n:
             if int(stats.get("deep_missing") or 0):

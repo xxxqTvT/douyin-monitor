@@ -162,9 +162,21 @@ def main():
     (app.state.get("accounts", {}).get("SEC_A") or {}).pop("audit_top_ts", None)  # 用全新数据，别继承上一段的水位
     logs[:] = []
     app.get_client = lambda *_a, **_k: FakeDY([[item(1001, 1000), item(1002, 2000)]], declared=2)
+    app.cfg["full_audit_enabled"] = False       # 先测纯增量：安静模式不写日志
     res = app.audit_account(acc, trigger="每轮检查", quiet=True)
-    _off = [m for m in logs if "【测试A】" in m and "增量核账进度" not in m and "到设定间隔" not in m]
-    check("没缺口时安静模式一条日志都不写", not _off, _off)
+    _off = [m for m in logs if "【测试A】" in m
+            and "增量核账进度" not in m and "到设定间隔" not in m
+            and "全量" not in m]
+    check("增量轮安静模式一条日志都不写", not _off, _off)
+
+    # 全量那一轮即使 quiet 也要在日志区留一行（用户要求）
+    logs[:] = []
+    app.cfg["full_audit_enabled"] = True
+    app.cfg["full_audit_interval"] = 0          # 每轮全量
+    app.audit_account(acc, trigger="每轮检查", quiet=True)
+    _full_logs = [m for m in logs if "全量" in m]
+    check("全量轮会写日志", bool(_full_logs), _full_logs)
+    app.cfg["full_audit_interval"] = 1440
     check("返回里有主页条数", int(res.get("posts") or 0) == 2, res)
     check("返回里缺口为 0", int(res.get("missing") or 0) == 0, res)
 
