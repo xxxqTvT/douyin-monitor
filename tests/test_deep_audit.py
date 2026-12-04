@@ -141,11 +141,13 @@ def main():
     check("有缺口时汇总行写「历史核账补了 3 个」", "历史核账补了 3 个" in (logs[-1] if logs else ""),
           logs[-1] if logs else "")
 
-    # ---------------- ③ 关掉开关就不核账 ----------------
+    # ---------------- ③ 关掉「每轮核账」且没到全量间隔 → 不核账 ----------------
     app.cfg["audit_every_round"] = False
+    app.cfg["full_audit_enabled"] = False      # 关掉自动全量，才代表「完全不核」
     calls.clear()
     app.monitor_cycle()
-    check("audit_every_round=False 时不再核账", not calls, calls)
+    check("关掉每轮核账后不再每轮核账", not calls, calls)
+    app.cfg["full_audit_enabled"] = True
     app.cfg["audit_every_round"] = True
 
     # ---------------- ④ 手动刷新也核账（trigger=手动刷新） ----------------

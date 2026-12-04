@@ -2605,6 +2605,30 @@ class App:
             return "%d:%02d:%02d" % (h, m, sec)
         return "%02d:%02d" % (m, sec)
 
+    def full_audit_due(self):
+        """是否有启用账号到了全量核账时间（间隔 0 = 每轮都算到期）。"""
+        if not bool(self.cfg.get("full_audit_enabled", True)):
+            return False
+        try:
+            mins = int(self.cfg.get("full_audit_interval", 1440))
+        except Exception:  # noqa: BLE001
+            mins = 1440
+        if mins <= 0:
+            return True
+        gap = mins * 60
+        now = time.time()
+        states = self.state.get("accounts", {}) or {}
+        for acc in self.accounts:
+            if not acc.get("enabled", True):
+                continue
+            if self.account_scope(acc) == "live":
+                continue
+            st = states.get(acc.get("sec_user_id") or "") or {}
+            last = int(st.get("full_audit_ts") or 0)
+            if not last or now - last >= gap:
+                return True
+        return False
+
     def next_full_audit_ts(self):
         """下次全量核账的时间戳。
 
@@ -2667,7 +2691,8 @@ class App:
         elif full_ts:
             left = full_ts - time.time()
             if left <= 0:
-                parts.append("全量核账 执行中")
+                parts.append("全量核账 执行中" if self._audit_busy
+                             else "全量核账 已到期")
             else:
                 parts.append("下次全量核账 %s" % self._countdown_text(left))
         return "　·　".join(parts)
@@ -2859,6 +2884,10 @@ class App:
         do_live = not (separate and live_on)
         deep_accounts = deep_missing = deep_posts = deep_full = 0
         deep = bool(self.cfg.get("audit_every_round", True))
+        # 关掉「每轮核账」不等于永不核账：全量间隔到点仍要核一次，
+        # 否则「全量核账间隔」这个设置等于没生效（隐藏后放出的作品永远抓不到）。
+        if not deep and self.full_audit_due():
+            deep = True
         # 全量翻页开销大，按间隔做（默认每 6 轮/30 分钟），开始监控与手动刷新仍立即核账
         audit_gap = max(1, int(self.cfg.get("audit_round_interval") or 1))
         if deep and audit_gap > 1 and int(self.cycle_count or 0) % audit_gap != 0:

@@ -412,6 +412,68 @@ def main():
           app.next_full_audit_ts())
     app.cfg["full_audit_enabled"] = True
 
+    # ---------------- ⑫ 关掉「每轮核账」后，全量间隔到点仍要核 ----------------
+    sec12 = "SEC_DUE"
+    st12 = app.state.setdefault("accounts", {}).setdefault(sec12, {})
+    st12.update({"seen": {}, "first_run_done": True,
+                 "audit_top_ts": int(time.time()) - 600,
+                 "full_audit_ts": int(time.time()) - 7200})   # 2 小时前全量过
+    app.cfg["full_audit_enabled"] = True
+    app.cfg["full_audit_interval"] = 60                        # 1 小时前就该做了
+    app.cfg["audit_every_round"] = False                       # 关掉每轮核账
+    check("到期时 full_audit_due 为真", app.full_audit_due() is True, app.full_audit_due())
+    # 其它账号也标成刚做过，才能验证「都没到期时为假」
+    for _a in app.accounts:
+        _k = _a.get("sec_user_id") or ""
+        app.state.setdefault("accounts", {}).setdefault(_k, {})["full_audit_ts"] = int(time.time()) - 60
+    check("未到期时 full_audit_due 为假", app.full_audit_due() is False, app.full_audit_due())
+
+    # monitor_cycle 里 deep 会被强制打开：桩掉核账看是否真被调用
+    due_calls = []
+    real_audit2 = app.audit_account
+    app.audit_account = lambda a, trigger="每轮检查", dry_run=False, quiet=False: (
+        due_calls.append(a.get("target")) or {"posts": 0, "missing": 0, "items": 0,
+                                              "files": 0, "already": 0, "full": True})
+    st12["full_audit_ts"] = int(time.time()) - 7200            # 再次过期
+    real_check2 = app.check_account
+    real_client2 = app.get_client
+    app.check_account = lambda *a, **k: {"items": 0, "live": False}   # 跳过接口调用
+
+    class _Dummy(object):
+        def reload_cookie(self):
+            return None
+
+    app.get_client = lambda *a, **k: _Dummy()                         # 跳过取 Cookie
+    added = {"target": "due", "nickname": "due", "enabled": True,
+             "sec_user_id": sec12, "platform": "douyin"}
+    app.accounts.append(added)                                       # 保证有账号可跑
+    _stats12 = {}
+    app.stop_event.clear()          # 前面的用例可能设过停止标志
+    try:
+        _stats12 = app.monitor_cycle() or {}
+    finally:
+        app.check_account = real_check2
+        app.get_client = real_client2
+        app.accounts.remove(added)
+    check("关掉每轮核账时，到期仍会跑核账", bool(due_calls),
+          {"calls": due_calls, "stats": _stats12,
+           "scope": app.run_cfg.get("scope") if getattr(app, "run_cfg", None) else None,
+           "stop": app.stop_event.is_set()})
+    app.audit_account = real_audit2
+    app.cfg["audit_every_round"] = True
+    app.cfg["full_audit_interval"] = 1440
+
+    # 倒计时文案：到期但没在核 → 「已到期」
+    app.cfg["full_audit_enabled"] = True
+    app.cfg["full_audit_interval"] = 60
+    for _a in app.accounts:
+        _k = _a.get("sec_user_id") or ""
+        app.state.setdefault("accounts", {}).setdefault(_k, {})["full_audit_ts"] = int(time.time()) - 7200
+    app.state["accounts"][sec12]["full_audit_ts"] = int(time.time()) - 7200
+    app._audit_busy = False
+    check("到期未核时倒计时写「已到期」", "已到期" in app.countdown_text(),
+          app.countdown_text())
+
     core.douk_download = old_douk
     core.recent_downloads = old_recent
     core._finish_download = old_finish
