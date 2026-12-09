@@ -716,6 +716,8 @@ class App:
 
         # ---- 直播 ----
         live = self.make_menu(settings)
+        live.add_command(label="录制直播链接…", command=self.open_live_link_dialog)
+        live.add_separator()
         live.add_checkbutton(label="直播自动录制",
                              variable=self.rec_var, command=self.on_live_record_change)
         live.add_checkbutton(label="直播独立轮询",
@@ -2067,6 +2069,216 @@ class App:
             except Exception as exc:
                 self.q.put(("log", "[ERROR] 【%s】下载历史作品失败：%s" % (name, exc)))
         self.q.put(("history_done", None))
+
+    # ------------------------------------------------------------ 单独录直播
+    def open_live_link_dialog(self):
+        """填入直播链接即可录制本场直播（不影响账号监控设置）"""
+        win = getattr(self, "live_link_win", None)
+        try:
+            if win is not None and win.winfo_exists():
+                win.deiconify()
+                win.lift()
+                win.focus_force()
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        win = tk.Toplevel(self.root)
+        self.live_link_win = win
+        win.title("录制直播链接")
+        win.geometry("%dx%d" % (hi_dpi.scale_px(660), hi_dpi.scale_px(380)))
+        win.minsize(hi_dpi.scale_px(560), hi_dpi.scale_px(340))
+        hi_dpi.apply_tk_scaling(win)
+
+        pad = ttk.Frame(win, padding=(10, 10, 10, 6))
+        pad.pack(fill="both", expand=True)
+        ttk.Label(pad, justify="left", text=(
+            "把直播间链接粘贴到下面，一行一条；整段分享文案也行（会自动找链接）。\n"
+            "支持：live.douyin.com/123456789、v.douyin.com 短链、"
+            "douyin.com/user/…（该账号正在直播就录）、tiktok.com/@名字/live。\n"
+            "录的是「当前这一场」，不受账号的自动录制开关影响。")).pack(anchor="w")
+
+        box = ttk.Frame(pad)
+        box.pack(fill="both", expand=True, pady=(6, 4))
+        self.live_link_text = tk.Text(box, height=6, wrap="word",
+                                      font=("Consolas", 9), undo=True)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.live_link_text.yview)
+        self.live_link_text.configure(yscrollcommand=sb.set)
+        self.live_link_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        self.live_link_status_var = tk.StringVar(value="")
+        ttk.Label(pad, textvariable=self.live_link_status_var,
+                  foreground="#2e7d32", justify="left",
+                  wraplength=hi_dpi.scale_px(620)).pack(anchor="w")
+
+        bar = ttk.Frame(win, padding=(10, 0, 10, 10))
+        bar.pack(fill="x")
+        self.live_link_btn = ttk.Button(bar, text="开始录制",
+                                        command=self.start_live_link_record)
+        self.live_link_btn.pack(side="left")
+        ttk.Button(bar, text="粘贴", command=self.paste_to_live_link).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="清空", command=lambda: self.live_link_text.delete("1.0", "end")).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="关闭", command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
+        self.live_link_text.focus_set()
+
+    def paste_to_live_link(self):
+        try:
+            txt = self.root.clipboard_get()
+        except Exception:  # noqa: BLE001
+            txt = ""
+        if not txt:
+            self._live_link_say("剪贴板是空的")
+            return
+        self.live_link_text.delete("1.0", "end")
+        self.live_link_text.insert("1.0", txt)
+
+    def _live_link_say(self, msg):
+        """对话框状态行。
+
+        主线程直接改 StringVar；后台线程一律投队列，由主线程派发——
+        Tk 的 after 在非主线程调用会直接抛异常，状态就丢了。
+        """
+        if threading.current_thread() is threading.main_thread():
+            try:
+                self._live_link_show(msg)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.q.put(("live_link_status", msg))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _live_link_show(self, msg):
+        """累积显示：每条链接的结果都留着，最后一行不把前面冲掉"""
+        msg = str(msg or "").strip()
+        if not msg:
+            return
+        box = getattr(self, "_live_link_msgs", None)
+        if box is None:
+            box = self._live_link_msgs = []
+        if msg in box:
+            return
+        box.append(msg)
+        del box[:-6]                          # 只留最近 6 条（含「处理完」汇总）
+        try:
+            self.live_link_status_var.set("；".join(box[-6:]))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def start_live_link_record(self):
+        text = self.live_link_text.get("1.0", "end") if self.live_link_text else ""
+        targets, bad = [], 0
+        seen = set()
+        for line in (text or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            tgt = core.parse_live_target(line)
+            if not tgt:
+                bad += 1
+                continue
+            sig = (tgt["platform"], tgt["kind"], tgt["value"])
+            if sig in seen:
+                continue
+            seen.add(sig)
+            targets.append(tgt)
+        self._live_link_msgs = []
+        if not targets:
+            self._live_link_say("没认出直播链接（%d 行无法识别）" % bad)
+            return
+        self._live_link_say("开始解析 %d 条链接…" % len(targets))
+        threading.Thread(target=self._live_link_worker, args=(targets,),
+                         daemon=True).start()
+
+    def _expand_live_target(self, dy, tgt):
+        """短链跟一次跳转，换成能直接取流的形态"""
+        if tgt.get("kind") != "short":
+            return tgt
+        final, _body = dy.resolve_redirect(tgt["value"])
+        nxt = core.parse_live_target(final or "")
+        if not nxt:
+            raise RuntimeError("短链跳转后没认出直播间：%s" % (final or "")[:120])
+        return nxt
+
+    def _live_payload_for(self, dy, tgt, keep_key=""):
+        """把目标解析成 on_live_start 要的 payload；没开播返回 None"""
+        kind = tgt.get("kind")
+        platform = tgt.get("platform") or "douyin"
+        nickname, room, info = "", "", None
+        if kind == "web_rid":
+            info = dy.fetch_live(tgt["value"])
+        elif kind == "sec":
+            prof = dy.fetch_profile(tgt["value"]) or {}
+            nickname = prof.get("nickname") or ""
+            if int(prof.get("live_status") or 0) != 1:
+                return None
+            rid = str(prof.get("short_id") or "")
+            if not rid or rid == "0":
+                rid = str(prof.get("unique_id") or "")
+            if not rid:
+                raise RuntimeError("账号正在直播但拿不到房间号")
+            info = dy.fetch_live(rid)
+        elif kind == "unique":                       # TikTok @名字/live
+            prof = dy.fetch_profile(tgt["value"]) or {}
+            nickname = prof.get("nickname") or ""
+            if int(prof.get("live_status") or 0) != 1:
+                return None
+            rid = str(prof.get("room_id") or "")
+            if not rid:
+                raise RuntimeError("TikTok 正在直播但拿不到 room_id")
+            info = dy.fetch_live(rid)
+        else:
+            raise RuntimeError("不认识的直播链接类型：%s" % kind)
+        if not info:
+            return None
+        quality, label, flv, hls = core.pick_live_quality(
+            info, self.cfg.get("live_quality") or "FULL_HD1")
+        if not (flv or hls):
+            raise RuntimeError("拿到直播间信息但没有可用拉流地址")
+        room = str(info.get("room_id") or "")
+        nickname = nickname or info.get("nickname") or ("直播间 %s" % (room or tgt["value"]))
+        key = keep_key or ("manual:%s:%s" % (platform, room or tgt["value"]))
+        return {
+            "key": key, "nickname": nickname, "platform": platform,
+            "flv": flv, "hls": hls, "quality": quality, "quality_label": label,
+            "title": info.get("title") or "", "room": room,
+        }
+
+    def _live_link_worker(self, targets):
+        ok = 0
+        for tgt in targets:
+            platform = tgt.get("platform") or "douyin"
+            tag = "%s:%s" % (platform, tgt.get("value"))
+            try:
+                with self.check_lock:
+                    dy = self.get_client(platform)
+                    try:
+                        dy.reload_cookie()
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("录制直播链接前重读 Cookie 失败：%s", exc)
+                    tgt2 = self._expand_live_target(dy, tgt)
+                    payload = self._live_payload_for(dy, tgt2)
+            except Exception as exc:  # noqa: BLE001
+                msg = core.classify_error(exc, platform)
+                log.warning("【直播链接】%s 解析失败：%s", tag, msg)
+                self._live_link_say("%s 失败：%s" % (tag, msg))
+                continue
+            if not payload:
+                log.info("【直播链接】%s 当前没有在直播，跳过", tag)
+                self._live_link_say("%s 当前没有在直播" % tag)
+                continue
+            self.q.put(("live_start", payload))
+            ok += 1
+            log.info("【直播链接】开始录制 %s（%s，%s）", payload["nickname"],
+                     payload.get("quality_label") or payload.get("quality"),
+                     payload.get("title") or "")
+            self._live_link_say("开始录制：%s %s" % (
+                payload["nickname"], payload.get("title") or ""))
+        self._live_link_say("处理完 %d 条，成功 %d 条" % (len(targets), ok))
 
     # ------------------------------------------------------------ 单独下载链接
     def open_link_dialog(self):
@@ -3506,6 +3718,12 @@ class App:
                         answer = False
                     msg["result"].append(bool(answer))
                     msg["event"].set()
+                elif kind == "live_link_status":
+                    try:
+                        if getattr(self, "live_link_status_var", None) is not None:
+                            self._live_link_show(payload)
+                    except Exception:  # noqa: BLE001
+                        pass
                 elif kind == "live_seen":
                     info = payload or {}
                     key = info.get("key")

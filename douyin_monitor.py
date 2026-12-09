@@ -169,6 +169,60 @@ LIVE_QUALITY_HINTS = {
     'SD1': '约 360p，640×360',
     'SD2': '约 270p，480×270',
 }
+
+# ---------------------------------------------------------------- 直播链接
+LIVE_RID_RE = re.compile(r'live\.douyin\.com/(\d{5,})')
+LIVE_SHORT_RE = re.compile(r'https?://v\.douyin\.com/[\w\-]+')
+LIVE_USER_RE = re.compile(r'douyin\.com/user/(MS4wLjABAAAA[\w\-]+)')
+LIVE_SEC_RE = re.compile(r'MS4wLjABAAAA[\w\-]{20,}')
+TIKTOK_LIVE_RE = re.compile(r'tiktok\.com/@([\w.\-]+)/live', re.I)
+
+
+def parse_live_target(text):
+    """从一段链接/分享文案里认出要录的直播间。
+
+    返回 dict 或 None：
+      {"platform": "douyin", "kind": "web_rid", "value": "123456789"}
+      {"platform": "douyin", "kind": "sec",     "value": "MS4w..."}   # 主页链接，需查直播状态
+      {"platform": "douyin", "kind": "short",   "value": "https://v.douyin.com/xxx/"}
+      {"platform": "tiktok", "kind": "unique",  "value": "user_name"}
+    """
+    raw = (text or '').strip()
+    if not raw:
+        return None
+    m = TIKTOK_LIVE_RE.search(raw)
+    if m:
+        return {"platform": "tiktok", "kind": "unique", "value": m.group(1)}
+    m = LIVE_RID_RE.search(raw)
+    if m:
+        return {"platform": "douyin", "kind": "web_rid", "value": m.group(1)}
+    m = LIVE_USER_RE.search(raw) or LIVE_SEC_RE.search(raw)
+    if m:
+        return {"platform": "douyin", "kind": "sec", "value": m.group(1)}
+    m = LIVE_SHORT_RE.search(raw)
+    if m:
+        return {"platform": "douyin", "kind": "short", "value": m.group(0)}
+    return None
+
+
+def pick_live_quality(info, want=""):
+    """从 fetch_live 的返回里挑画质，返回 (quality, label, flv_url, hls_url)。"""
+    info = info or {}
+    flv = info.get('flv') or {}
+    hls = info.get('hls') or {}
+    want = (want or '').strip() or 'FULL_HD1'
+    available = [q for q, _ in LIVE_QUALITY_LABELS if q in flv or q in hls]
+    available += [q for q in list(flv) + list(hls) if q not in available]
+    if want == 'FULL_HD1' and 'ORIGIN' in available:
+        want = 'ORIGIN'                      # 有源流就用源流，码率更高
+    if want not in flv and want not in hls:
+        want = available[0] if available else want
+    hls_url = hls.get(want, '')
+    if not hls_url and want == 'FULL_HD1':
+        hls_url = info.get('hls_default') or ''
+    return want, LIVE_QUALITY_NAMES.get(want, want), flv.get(want, ''), hls_url
+
+
 POST_PATH = '/aweme/v1/web/aweme/post/'
 PROFILE_PATH = '/aweme/v1/web/user/profile/other/'
 DETAIL_PATH = '/aweme/v1/web/aweme/detail/'

@@ -43,7 +43,7 @@ def main():
             shutil.copy2(os.path.join(HERE, name), dest)
     for name in ("test_features.py", "test_auto_start.py", "test_audit.py",
              "test_log_menu.py", "test_state_save.py", "test_deep_audit.py", "test_link_download.py", "test_ratelimit.py",
-             "test_live_interval.py", "test_platform_fixes.py", "test_selfcontained.py", "test_live_record_local.py", "test_sign_diff.py", "test_live_remux.py", "test_account_link.py", "test_history_dir.py", "test_download_progress.py", "test_refresh_ask.py", "test_clear_records.py", "test_link_panel.py", "test_monitor_watchdog.py", "test_downloader_files.py", "test_data_dir.py", "test_scope.py", "test_hi_dpi.py", "test_live_photo.py", "verify_ui.py"):
+             "test_live_interval.py", "test_platform_fixes.py", "test_selfcontained.py", "test_live_record_local.py", "test_sign_diff.py", "test_live_remux.py", "test_account_link.py", "test_history_dir.py", "test_download_progress.py", "test_refresh_ask.py", "test_clear_records.py", "test_link_panel.py", "test_monitor_watchdog.py", "test_downloader_files.py", "test_data_dir.py", "test_scope.py", "test_hi_dpi.py", "test_live_photo.py", "test_live_link.py", "verify_ui.py"):
         shutil.copy2(os.path.join(HERE, "tests", name), dest)
     signlib = os.path.join(HERE, "signlib")
     if os.path.isdir(signlib):
